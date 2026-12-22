@@ -5,7 +5,7 @@
 // =====================================================================
 
 // The seed job passes these in as build parameters
-def repoUrl   = binding.variables.get('GIT_REPO_URL') ?: 'https://github.com/YOUR_GITHUB_USER/devops-home-assignment.git'
+def repoUrl   = binding.variables.get('GIT_REPO_URL') ?: 'https://github.com/ormendelgit/devops_assignment.git'
 def gitBranch = binding.variables.get('REPO_BRANCH')  ?: 'main'
 
 folder('home-assignment') {

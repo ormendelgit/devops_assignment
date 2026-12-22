@@ -1,35 +1,54 @@
 #!/usr/bin/env bash
-# Creates a local Kubernetes cluster (kind) and deploys everything.
+# Installs metrics-server + KEDA and deploys everything.
 #
-#   DOCKERHUB_USER=myuser ./setup-cluster.sh       # use the images Jenkins pushed
-#   LOCAL_IMAGES=1        ./setup-cluster.sh       # build the image locally instead
+#   Existing cluster (e.g. kubeadm on EC2), uses the current kubectl context:
+#     USE_KIND=0 DOCKERHUB_USER=myuser ./setup-cluster.sh
 #
-# Needs: docker, kind, kubectl
+#   Local kind cluster:
+#     DOCKERHUB_USER=myuser ./setup-cluster.sh      # images Jenkins pushed
+#     LOCAL_IMAGES=1        ./setup-cluster.sh      # build the image locally instead
+#
+# Needs: kubectl (+ docker and kind when USE_KIND=1)
 set -euo pipefail
 cd "$(dirname "$0")"
 
+USE_KIND=${USE_KIND:-1}
 CLUSTER_NAME=${CLUSTER_NAME:-assignment}
 KEDA_VERSION=${KEDA_VERSION:-2.21.2}
 METRICS_SERVER_VERSION=${METRICS_SERVER_VERSION:-v0.9.2}
 DOCKERHUB_USER=${DOCKERHUB_USER:-local}
 
-echo "==> 1. Create the kind cluster"
-if ! kind get clusters | grep -qx "$CLUSTER_NAME"; then
-  kind create cluster --name "$CLUSTER_NAME" --config kind-cluster.yaml
-fi
-kubectl config use-context "kind-$CLUSTER_NAME"
+if [[ "$USE_KIND" == "1" ]]; then
+  echo "==> 1. Create the kind cluster"
+  if ! kind get clusters | grep -qx "$CLUSTER_NAME"; then
+    kind create cluster --name "$CLUSTER_NAME" --config kind-cluster.yaml
+  fi
+  kubectl config use-context "kind-$CLUSTER_NAME"
 
-if [[ "${LOCAL_IMAGES:-0}" == "1" ]]; then
-  echo "==> Build the app image locally and load it into kind"
-  docker build -t "$DOCKERHUB_USER/flask-docker-app:latest" ../app
-  kind load docker-image "$DOCKERHUB_USER/flask-docker-app:latest" --name "$CLUSTER_NAME"
+  if [[ "${LOCAL_IMAGES:-0}" == "1" ]]; then
+    echo "==> Build the app image locally and load it into kind"
+    docker build -t "$DOCKERHUB_USER/flask-docker-app:latest" ../app
+    kind load docker-image "$DOCKERHUB_USER/flask-docker-app:latest" --name "$CLUSTER_NAME"
+  fi
+else
+  echo "==> 1. Using the existing cluster: $(kubectl config current-context)"
+  if [[ "$DOCKERHUB_USER" == "local" ]]; then
+    echo "ERROR: set DOCKERHUB_USER - the nodes pull the image from Docker Hub" >&2
+    exit 1
+  fi
+  kubectl get nodes
 fi
 
 echo "==> 2. Install metrics-server (needed by the KEDA CPU trigger)"
-kubectl apply -f "https://github.com/kubernetes-sigs/metrics-server/releases/download/${METRICS_SERVER_VERSION}/components.yaml"
-# kind's kubelets use self-signed certs
-kubectl -n kube-system patch deployment metrics-server --type=json \
-  -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]' || true
+if kubectl -n kube-system get deployment metrics-server >/dev/null 2>&1; then
+  echo "metrics-server already installed, skipping"
+else
+  kubectl apply -f "https://github.com/kubernetes-sigs/metrics-server/releases/download/${METRICS_SERVER_VERSION}/components.yaml"
+  # kind and kubeadm kubelets use self-signed serving certs
+  kubectl -n kube-system patch deployment metrics-server --type=json \
+    -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+fi
+kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
 
 echo "==> 3. Install KEDA ${KEDA_VERSION}"
 kubectl apply --server-side -f "https://github.com/kedacore/keda/releases/download/v${KEDA_VERSION}/keda-${KEDA_VERSION}.yaml"

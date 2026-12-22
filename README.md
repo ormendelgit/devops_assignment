@@ -137,37 +137,4 @@ kubectl -n demo describe scaledobject queue-worker-scaler
 kubectl -n demo port-forward svc/rabbitmq 15672:15672    # RabbitMQ UI: http://localhost:15672 (demo / demo-password)
 ```
 
----
 
-## Talking points for the interview
-
-**Job DSL vs Jenkinsfile.** Job DSL (`seed.groovy`) defines *which jobs exist* and how they're configured. A Jenkinsfile defines *what a job does*. Both live in Git, so nobody configures jobs by hand in the UI, and the setup can be rebuilt.
-
-**How does the Flask container see other containers?** The host's Docker socket is mounted into it (`-v /var/run/docker.sock:/var/run/docker.sock`), and the Docker Python SDK talks to the Docker API through it. Security note: this gives the container root-level control of the host. In production you'd use a read-only socket proxy (e.g. `docker-socket-proxy`) that allows only `GET /containers`.
-
-**How does the source IP get injected?** Nginx sets `X-Real-IP` to `$remote_addr` (the client that connected to Nginx) and appends it to `X-Forwarded-For`. The backend only sees Nginx's IP as the TCP peer, so it must read the header. It should only trust that header when it comes from its own proxy.
-
-**"Only on the local Jenkins machine."** `-p 127.0.0.1:8081:80` binds the published port to loopback only. Flask isn't published at all.
-
-**Credentials.** Docker Hub token stored in Jenkins credentials, used with `credentials('dockerhub-creds')`, passed with `--password-stdin` (it never appears on the command line), and Jenkins masks it in logs. Sh steps use single quotes so Groovy doesn't interpolate the secret.
-
-**Tags.** Each build pushes `:BUILD_NUMBER` (immutable, so you can roll back) and `:latest` (convenient).
-
-**What is KEDA and why not just HPA?** KEDA (Kubernetes Event-Driven Autoscaling) is an operator that reads metrics from external event sources (RabbitMQ, Kafka, SQS, Prometheus, cron, ...) and feeds them to an HPA it creates itself. It adds **scale to zero** (the HPA's minimum is 1) and scaling on things like queue backlog, which is a better signal for consumers than CPU.
-
-**Why scale workers on queue length?** A worker waiting on I/O can have low CPU while thousands of messages pile up. Queue length measures the backlog directly.
-
-**What does `value: "5"` mean?** Target average per pod: desired replicas = ceil(messages / 5), capped at `maxReplicaCount`.
-
-**cooldownPeriod vs stabilizationWindow.** `cooldownPeriod` applies only to the step from 1 to 0 replicas (KEDA handles it). Scaling between 1 and N is done by the HPA, tuned with `advanced.horizontalPodAutoscalerConfig.behavior`.
-
-**Why does the CPU trigger need resource requests?** Utilization is measured as a percentage of the container's CPU *request*. Without requests the HPA can't compute it.
-
-**What would you improve for production?** Helm chart or Kustomize per environment, image scanning (Trivy) in the pipeline, a Jenkins agent instead of building on the controller, a RabbitMQ operator/StatefulSet with persistence instead of a Deployment, a socket proxy for the Docker API, and GitOps (Argo CD) for the K8s deployment.
-
-## Troubleshooting
-
-- **`permission denied ... docker.sock`** in Jenkins → the compose file runs Jenkins as root for this reason. On a native Jenkins install: `sudo usermod -aG docker jenkins` and restart Jenkins.
-- **Docker Hub `429 Too Many Requests`** → `docker login` first (authenticated pulls have higher limits).
-- **ScaledObject shows `READY False`** → `kubectl -n keda logs deploy/keda-operator`. The worker's queue is created on the first `/publish`.
-- **CPU trigger shows `<unknown>`** → metrics-server isn't ready yet; wait a minute (`kubectl top pods -n demo`).
