@@ -6,14 +6,23 @@
 set -euo pipefail
 MESSAGES=${MESSAGES:-300}
 
+kubectl -n demo get deployment flask-app >/dev/null 2>&1 || {
+  echo "ERROR: flask-app is not deployed - run ./setup-cluster.sh first" >&2; exit 1; }
+kubectl -n demo rollout status deployment/flask-app --timeout=120s
+
 echo "==> Port-forward the Flask service to localhost:5000"
-kubectl -n demo port-forward svc/flask-app 5000:80 >/dev/null 2>&1 &
+kubectl -n demo port-forward svc/flask-app 5000:80 >/tmp/port-forward.log 2>&1 &
 PF_PID=$!
 trap 'kill $PF_PID 2>/dev/null || true; kubectl -n demo delete pod load-generator --ignore-not-found >/dev/null' EXIT
-sleep 3
+for i in $(seq 1 20); do
+  curl -s -o /dev/null http://localhost:5000/health && break
+  sleep 1
+done
 
 echo "==> Publish $MESSAGES messages to the 'tasks' queue"
-curl -s "http://localhost:5000/publish?count=$MESSAGES"; echo
+curl -sS --fail "http://localhost:5000/publish?count=$MESSAGES" || {
+  echo "ERROR: publish failed. Port-forward log:" >&2; cat /tmp/port-forward.log >&2; exit 1; }
+echo
 
 echo "==> Start CPU load on the Flask app (from inside the cluster)"
 kubectl -n demo run load-generator --image=busybox:1.37 --restart=Never -- \
@@ -35,3 +44,4 @@ for i in $(seq 1 36); do
   echo "messages waiting in 'tasks' queue: ${QUEUE:-?}"
   sleep 5
 done
+

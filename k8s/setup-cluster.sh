@@ -52,9 +52,8 @@ kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
 
 echo "==> 3. Install KEDA ${KEDA_VERSION}"
 kubectl apply --server-side -f "https://github.com/kedacore/keda/releases/download/v${KEDA_VERSION}/keda-${KEDA_VERSION}.yaml"
-kubectl -n keda rollout status deployment/keda-operator --timeout=300s
-kubectl -n keda rollout status deployment/keda-operator-metrics-apiserver --timeout=300s
-kubectl -n keda rollout status deployment/keda-admission-webhooks --timeout=300s
+# Wait for all KEDA components (names differ between KEDA versions, so wait for --all)
+kubectl -n keda wait --for=condition=Available deployment --all --timeout=300s
 
 echo "==> 4. Deploy RabbitMQ, the Flask app, the worker and the KEDA scalers"
 kubectl apply -f 00-namespace.yaml
@@ -69,3 +68,4 @@ echo
 kubectl -n demo get pods,scaledobjects,hpa
 echo
 echo "Done. Now run ./demo-scale.sh to watch KEDA scale up and down."
+

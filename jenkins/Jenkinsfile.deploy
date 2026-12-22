@@ -2,6 +2,12 @@
 pipeline {
     agent any
 
+    options {
+        // Fixed container names + port: two runs at once would delete each other's containers
+        disableConcurrentBuilds()
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
     parameters {
         string(name: 'IMAGE_TAG',  defaultValue: 'latest', description: 'Image tag to run')
         string(name: 'PROXY_PORT', defaultValue: '8081',   description: 'Port on 127.0.0.1 for Nginx')
@@ -59,8 +65,16 @@ pipeline {
                 // 127.0.0.1 is the Docker host's localhost. This works whether
                 // Jenkins runs directly on the machine or inside a container.
                 sh '''
+                    docker pull -q curlimages/curl:8.11.1 >/dev/null
+
+                    # Fail fast if a container died on startup
+                    for c in flask-app nginx-proxy; do
+                        [ "$(docker inspect -f '{{.State.Running}}' $c)" = "true" ] || { echo "FAIL: $c is not running"; exit 1; }
+                    done
+
+                    # --retry-all-errors: also retry "connection reset" while Nginx is starting
                     RESPONSE=$(docker run --rm --network host curlimages/curl:8.11.1 \
-                        -sS --fail --retry 10 --retry-connrefused --retry-delay 2 \
+                        -sS --fail --retry 15 --retry-all-errors --retry-delay 2 \
                         http://127.0.0.1:$PROXY_PORT/)
                     echo "Response: $RESPONSE"
 
@@ -75,7 +89,7 @@ pipeline {
 
     post {
         failure {
-            sh 'docker logs nginx-proxy || true; docker logs flask-app || true'
+            sh 'docker ps -a; docker logs nginx-proxy || true; docker logs flask-app || true'
         }
         always {
             script {
@@ -86,3 +100,4 @@ pipeline {
         }
     }
 }
+
