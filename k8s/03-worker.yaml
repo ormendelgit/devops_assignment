@@ -1,0 +1,27 @@
+# Queue consumer: same image, different command. Reads messages from RabbitMQ.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: queue-worker
+  namespace: demo
+spec:
+  replicas: 0          # KEDA scales it from 0 when messages arrive
+  selector:
+    matchLabels: { app: queue-worker }
+  template:
+    metadata:
+      labels: { app: queue-worker }
+    spec:
+      containers:
+        - name: worker
+          image: DOCKERHUB_USER/flask-docker-app:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-u", "worker.py"]
+          env:
+            - name: RABBITMQ_URL
+              valueFrom: { secretKeyRef: { name: rabbitmq-secret, key: host } }
+            - name: PROCESS_SECONDS
+              value: "1"
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }

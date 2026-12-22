@@ -1,0 +1,75 @@
+# KEDA objects. KEDA itself is installed by setup-cluster.sh.
+#
+# A ScaledObject tells KEDA: "watch this metric, and scale this Deployment".
+# KEDA creates and manages a normal HPA behind the scenes, and can also scale
+# to/from zero (which a plain HPA cannot do).
+
+# How KEDA logs in to RabbitMQ (reads the "host" key from the secret)
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: rabbitmq-auth
+  namespace: demo
+spec:
+  secretTargetRef:
+    - parameter: host
+      name: rabbitmq-secret
+      key: host
+---
+# 1) Worker: scale by queue length. 0 pods when the queue is empty,
+#    +1 pod for every 5 waiting messages, up to 10 pods.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: queue-worker-scaler
+  namespace: demo
+spec:
+  scaleTargetRef:
+    name: queue-worker
+  minReplicaCount: 0
+  maxReplicaCount: 10
+  pollingInterval: 5      # check the queue every 5s
+  cooldownPeriod: 30      # wait 30s with an empty queue before going to 0
+  triggers:
+    - type: rabbitmq
+      metadata:
+        protocol: amqp
+        queueName: tasks
+        mode: QueueLength
+        value: "5"
+      authenticationRef:
+        name: rabbitmq-auth
+---
+# 2) Flask web app: scale by CPU and by queue backlog.
+#    Always at least 1 pod (it serves HTTP), up to 5.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: flask-app-scaler
+  namespace: demo
+spec:
+  scaleTargetRef:
+    name: flask-app
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  pollingInterval: 5
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 30   # scale down quickly for the demo
+          policies:
+            - { type: Percent, value: 100, periodSeconds: 15 }
+  triggers:
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: "50"          # target 50% of the CPU request
+    - type: rabbitmq
+      metadata:
+        protocol: amqp
+        queueName: tasks
+        mode: QueueLength
+        value: "50"          # +1 web pod per 50 waiting messages
+      authenticationRef:
+        name: rabbitmq-auth

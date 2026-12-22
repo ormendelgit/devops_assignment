@@ -1,0 +1,88 @@
+// Job 3: run both containers, expose Nginx only on 127.0.0.1, verify with a request
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'IMAGE_TAG',  defaultValue: 'latest', description: 'Image tag to run')
+        string(name: 'PROXY_PORT', defaultValue: '8081',   description: 'Port on 127.0.0.1 for Nginx')
+        booleanParam(name: 'CLEANUP', defaultValue: false, description: 'Remove the containers at the end')
+    }
+
+    environment {
+        DOCKERHUB = credentials('dockerhub-creds')
+        NETWORK   = 'assignment-net'
+    }
+
+    stages {
+        stage('Clean previous run') {
+            steps {
+                sh '''
+                    docker rm -f flask-app nginx-proxy 2>/dev/null || true
+                    docker network inspect $NETWORK >/dev/null 2>&1 || docker network create $NETWORK
+                '''
+            }
+        }
+
+        stage('Pull images') {
+            steps {
+                sh 'docker pull $DOCKERHUB_USR/flask-docker-app:$IMAGE_TAG && docker pull $DOCKERHUB_USR/nginx-proxy:$IMAGE_TAG'
+            }
+        }
+
+        stage('Run Flask app') {
+            steps {
+                // No -p: the app is NOT published. Only Nginx can reach it, over the Docker network.
+                // The Docker socket is mounted so the app can list the running containers.
+                sh '''
+                    docker run -d --name flask-app --network $NETWORK \
+                        -v /var/run/docker.sock:/var/run/docker.sock \
+                        $DOCKERHUB_USR/flask-docker-app:$IMAGE_TAG
+                '''
+            }
+        }
+
+        stage('Run Nginx proxy') {
+            steps {
+                // 127.0.0.1:PORT -> only reachable from the Jenkins machine itself
+                sh '''
+                    docker run -d --name nginx-proxy --network $NETWORK \
+                        -e BACKEND_HOST=flask-app -e BACKEND_PORT=5000 \
+                        -p 127.0.0.1:$PROXY_PORT:80 \
+                        $DOCKERHUB_USR/nginx-proxy:$IMAGE_TAG
+                '''
+            }
+        }
+
+        stage('Verify') {
+            steps {
+                // The request runs in a small curl container on the HOST network, so
+                // 127.0.0.1 is the Docker host's localhost. This works whether
+                // Jenkins runs directly on the machine or inside a container.
+                sh '''
+                    RESPONSE=$(docker run --rm --network host curlimages/curl:8.11.1 \
+                        -sS --fail --retry 10 --retry-connrefused --retry-delay 2 \
+                        http://127.0.0.1:$PROXY_PORT/)
+                    echo "Response: $RESPONSE"
+
+                    echo "$RESPONSE" | grep -q '"x_real_ip":"'  || { echo "FAIL: X-Real-IP header missing"; exit 1; }
+                    echo "$RESPONSE" | grep -q '"flask-app"'    || { echo "FAIL: flask-app not in list"; exit 1; }
+                    echo "$RESPONSE" | grep -q '"nginx-proxy"'  || { echo "FAIL: nginx-proxy not in list"; exit 1; }
+                    echo "SUCCESS: request went through Nginx to Flask and the source IP was injected"
+                '''
+            }
+        }
+    }
+
+    post {
+        failure {
+            sh 'docker logs nginx-proxy || true; docker logs flask-app || true'
+        }
+        always {
+            script {
+                if (params.CLEANUP) {
+                    sh 'docker rm -f flask-app nginx-proxy || true'
+                }
+            }
+        }
+    }
+}

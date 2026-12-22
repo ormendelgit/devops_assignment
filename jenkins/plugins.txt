@@ -1,0 +1,7 @@
+job-dsl
+configuration-as-code
+workflow-aggregator
+git
+credentials-binding
+pipeline-stage-view
+cloudbees-folder

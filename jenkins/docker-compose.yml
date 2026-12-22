@@ -1,0 +1,17 @@
+# Starts Jenkins locally: docker compose up -d --build   ->  http://localhost:8080
+services:
+  jenkins:
+    build: .
+    container_name: jenkins
+    # root so Jenkins can use the mounted Docker socket (fine for a local demo)
+    user: root
+    ports:
+      - "8080:8080"
+    env_file: .env
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+volumes:
+  jenkins_home:

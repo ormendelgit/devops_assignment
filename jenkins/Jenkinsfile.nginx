@@ -1,0 +1,38 @@
+// Job 2: take the default Nginx image, add our proxy config, push to Docker Hub
+pipeline {
+    agent any
+
+    environment {
+        DOCKERHUB  = credentials('dockerhub-creds')
+        IMAGE_NAME = 'nginx-proxy'
+    }
+
+    stages {
+        stage('Build image') {
+            steps {
+                sh '''
+                    docker build \
+                        -t $DOCKERHUB_USR/$IMAGE_NAME:$BUILD_NUMBER \
+                        -t $DOCKERHUB_USR/$IMAGE_NAME:latest \
+                        nginx/
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                sh '''
+                    echo "$DOCKERHUB_PSW" | docker login -u "$DOCKERHUB_USR" --password-stdin
+                    docker push $DOCKERHUB_USR/$IMAGE_NAME:$BUILD_NUMBER
+                    docker push $DOCKERHUB_USR/$IMAGE_NAME:latest
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker logout || true'
+        }
+    }
+}

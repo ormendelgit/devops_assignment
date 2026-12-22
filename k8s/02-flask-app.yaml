@@ -1,0 +1,41 @@
+# The application: the Flask web app (same image Jenkins job 1 pushes)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flask-app
+  namespace: demo
+spec:
+  replicas: 1          # KEDA takes over the replica count
+  selector:
+    matchLabels: { app: flask-app }
+  template:
+    metadata:
+      labels: { app: flask-app }
+    spec:
+      containers:
+        - name: flask-app
+          image: DOCKERHUB_USER/flask-docker-app:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+          env:
+            - name: RABBITMQ_URL
+              valueFrom: { secretKeyRef: { name: rabbitmq-secret, key: host } }
+          readinessProbe:
+            httpGet: { path: /health, port: 5000 }
+            periodSeconds: 5
+          resources:
+            # CPU request is required: the CPU scaler measures usage as % of this
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flask-app
+  namespace: demo
+spec:
+  selector: { app: flask-app }
+  ports:
+    - port: 80
+      targetPort: 5000
